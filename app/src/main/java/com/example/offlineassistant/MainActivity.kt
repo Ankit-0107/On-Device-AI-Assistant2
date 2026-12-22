@@ -106,6 +106,9 @@ class MainActivity : ComponentActivity() {
                         onRunBenchmark = { onResult ->
                             runBenchmark(onResult)
                         },
+                        onRunW2Probe = { onResult ->
+                            runW2Probe(onResult)
+                        },
                         commandParser = AssistantCommandParser(),
                         toolExecutor = AssistantToolExecutor(applicationContext),
                         speechRecognizerManager = speechRecognizerManager,
@@ -156,11 +159,17 @@ class MainActivity : ComponentActivity() {
             try {
                 val modelFile = copyModelToInternalStorage(applicationContext, uri)
                 onModelStatusChanged?.invoke("Loading model (initializing engine)...", false)
-                engine.loadModel(modelFile.absolutePath)
-                engine.setSystemPrompt(
-                    "You are a helpful offline AI assistant. Answer clearly and concisely."
+                // Cleanly unload any previously loaded model instead of crashing on ModelReady
+                if (engine.state.value !is InferenceEngine.State.Initialized) {
+                    engine.cleanUp()
+                }
+                engine.loadModel(
+                    pathToModel = modelFile.absolutePath,
+                    contextSize = InferenceEngine.DEFAULT_CONTEXT_SIZE,
+                    nGpuLayers = 0,
+                    useQuantizedKv = false
                 )
-                onModelStatusChanged?.invoke("Model Ready", true)
+                onModelStatusChanged?.invoke("Model Ready (ctx=${InferenceEngine.DEFAULT_CONTEXT_SIZE})", true)
             } catch (e: Exception) {
                 e.printStackTrace()
                 android.util.Log.e("MainActivity", "Error loading model", e)
@@ -170,17 +179,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private var generationJob: kotlinx.coroutines.Job? = null
+    private var activeGenerationId: Long = 0L
 
     private fun generateResponse(
         message: String,
         onToken: (String) -> Unit,
         onFinished: (String) -> Unit
     ) {
-        // Cancel previous generation if user sends a new prompt early
+        // Cancel previous generation immediately and bump id so stale finally blocks cannot clobber UI state
         generationJob?.cancel()
+        val myGenerationId = ++activeGenerationId
 
         generationJob = lifecycleScope.launch {
             val fullResponse = StringBuilder()
+            var cancelled = false
             try {
                 engine.sendUserPrompt(message)
                     .collect { token ->
@@ -188,13 +200,15 @@ class MainActivity : ComponentActivity() {
                         onToken(token)
                     }
             } catch (e: kotlinx.coroutines.CancellationException) {
-                // Ignore cancellation (user sent a new prompt)
+                cancelled = true
             } catch (e: Exception) {
                 onToken("\nError: ${e.message}")
             } finally {
-                onFinished(fullResponse.toString())
-                if (ttsManager.isEnabled && fullResponse.isNotBlank()) {
-                    ttsManager.speak(fullResponse.toString())
+                if (myGenerationId == activeGenerationId) {
+                    onFinished(fullResponse.toString())
+                    if (!cancelled && ttsManager.isEnabled && fullResponse.isNotBlank()) {
+                        ttsManager.speak(fullResponse.toString())
+                    }
                 }
             }
         }
@@ -213,6 +227,17 @@ class MainActivity : ComponentActivity() {
                 onResult(sb.toString())
             } catch (e: Exception) {
                 onResult("Benchmark failed: ${e.message}")
+            }
+        }
+    }
+
+    private fun runW2Probe(onResult: (String) -> Unit) {
+        lifecycleScope.launch {
+            try {
+                onResult(W2ProbeRunner.runAll(applicationContext, engine))
+            } catch (e: Exception) {
+                android.util.Log.e("W2Probe", "Probe failed", e)
+                onResult("W2 Probe failed: ${e.message}")
             }
         }
     }
@@ -245,6 +270,7 @@ fun AssistantScreen(
     onSendMessage: (String, (String) -> Unit, (String) -> Unit) -> Unit,
     onStatusCallbackReady: ((String, Boolean) -> Unit) -> Unit,
     onRunBenchmark: ((String) -> Unit) -> Unit,
+    onRunW2Probe: ((String) -> Unit) -> Unit,
     commandParser: AssistantCommandParser,
     toolExecutor: AssistantToolExecutor,
     speechRecognizerManager: SpeechRecognizerManager,
@@ -282,13 +308,18 @@ fun AssistantScreen(
             override fun onFinalResult(text: String) {
                 userMessage = text
                 if (text.isNotBlank()) {
-                    sendMessage(
-                        text, conversation, commandParser, toolExecutor, 
-                        { isGenerating = true }, 
-                        { msg, tk, fin -> onSendMessage(msg, tk, fin) },
-                        { isGenerating = false }
-                    )
-                    userMessage = ""
+                    val action = commandParser.parse(text)
+                    if (action != null || modelLoaded) {
+                        sendMessage(
+                            text, conversation, commandParser, toolExecutor,
+                            { isGenerating = true },
+                            { msg, tk, fin -> onSendMessage(msg, tk, fin) },
+                            { isGenerating = false }
+                        )
+                        userMessage = ""
+                    } else {
+                        conversation.add(ChatMessage("Load a GGUF model first (tap the folder icon) before sending AI prompts.", false))
+                    }
                 }
             }
             override fun onError(errorMessage: String) {
@@ -372,6 +403,21 @@ fun AssistantScreen(
                                 leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null) },
                                 enabled = modelLoaded && !isGenerating
                             )
+                            DropdownMenuItem(
+                                text = { Text("Run W2 Probe (GBNF/KV/Embed)") },
+                                onClick = {
+                                    showMenu = false
+                                    isGenerating = true
+                                    conversation.add(ChatMessage("Running W2 Probe (KV, GBNF x10, EmbeddingGemma)...", false))
+                                    val index = conversation.lastIndex
+                                    onRunW2Probe { result ->
+                                        conversation[index] = conversation[index].copy(text = result)
+                                        isGenerating = false
+                                    }
+                                },
+                                leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null) },
+                                enabled = modelLoaded && !isGenerating
+                            )
                         }
                     }
                 },
@@ -387,6 +433,8 @@ fun AssistantScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
+                .consumeWindowInsets(paddingValues)
+                .imePadding()
         ) {
             LazyColumn(
                 state = listState,
@@ -450,7 +498,6 @@ fun AssistantScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding() // crucial for edge-to-edge
                         .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.Bottom
                 ) {
@@ -493,7 +540,7 @@ fun AssistantScreen(
                                 .size(48.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.primary)
-                                .clickable(enabled = modelLoaded && !isGenerating) {
+                                .clickable(enabled = modelLoaded || commandParser.parse(userMessage.trim()) != null) {
                                     val msg = userMessage.trim()
                                     sendMessage(
                                         msg, conversation, commandParser, toolExecutor, 
