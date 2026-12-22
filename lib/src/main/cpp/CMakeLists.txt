@@ -21,10 +21,30 @@ if(DEFINED ANDROID_ABI)
         set(GGML_SYSTEM_ARCH "ARM")
         set(GGML_CPU_KLEIDIAI ON)
         set(GGML_OPENMP ON)
+        # W2.3: Enable Qualcomm Adreno OpenCL backend using link-time Khronos stub.
+        # At runtime Android loads /vendor/lib64/libOpenCL.so via <uses-native-library>.
+        set(OPENCL_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../third_party/opencl")
+        set(OPENCL_HEADERS_DIR "${OPENCL_ROOT}/OpenCL-Headers")
+        set(OPENCL_LIB_FILE "${OPENCL_ROOT}/build-android-arm64/libOpenCL.so")
+        if(EXISTS "${OPENCL_HEADERS_DIR}/CL/cl.h" AND EXISTS "${OPENCL_LIB_FILE}")
+            message(STATUS "Enabling GGML_OPENCL with Adreno kernels")
+            set(OpenCL_INCLUDE_DIR "${OPENCL_HEADERS_DIR}" CACHE PATH "" FORCE)
+            set(OpenCL_LIBRARY "${OPENCL_LIB_FILE}" CACHE FILEPATH "" FORCE)
+            set(GGML_OPENCL ON CACHE BOOL "" FORCE)
+            set(GGML_OPENCL_EMBED_KERNELS ON CACHE BOOL "" FORCE)
+            set(GGML_OPENCL_USE_ADRENO_KERNELS ON CACHE BOOL "" FORCE)
+            set(ENABLE_OPENCL_LINK ON)
+        else()
+            message(WARNING "OpenCL build deps not found; building arm64-v8a CPU-only")
+            set(GGML_OPENCL OFF CACHE BOOL "" FORCE)
+            set(ENABLE_OPENCL_LINK OFF)
+        endif()
     elseif(ANDROID_ABI STREQUAL "x86_64")
         set(GGML_SYSTEM_ARCH "x86")
         set(GGML_CPU_KLEIDIAI OFF)
         set(GGML_OPENMP OFF)
+        set(GGML_OPENCL OFF CACHE BOOL "" FORCE)
+        set(ENABLE_OPENCL_LINK OFF)
         set(GGML_AVX OFF)
         set(GGML_AVX2 OFF)
         set(GGML_FMA OFF)
@@ -62,5 +82,6 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
         ggml
         ggml-base
         ggml-cpu
+        $<$<BOOL:${ENABLE_OPENCL_LINK}>:ggml-opencl>
         android
         log)

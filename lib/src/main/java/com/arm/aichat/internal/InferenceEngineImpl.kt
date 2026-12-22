@@ -1,6 +1,7 @@
 package com.arm.aichat.internal
 
 import android.content.Context
+import android.system.Os
 import android.util.Log
 import com.arm.aichat.InferenceEngine
 import com.arm.aichat.UnsupportedArchitectureException
@@ -26,7 +27,8 @@ import java.io.File
 import java.io.IOException
 
 internal class InferenceEngineImpl private constructor(
-    private val nativeLibDir: String
+    private val nativeLibDir: String,
+    private val clCacheDir: String
 ) : InferenceEngine {
 
     companion object {
@@ -39,10 +41,11 @@ internal class InferenceEngineImpl private constructor(
             instance ?: synchronized(this) {
                 val nativeLibDir = context.applicationInfo.nativeLibraryDir
                 require(nativeLibDir.isNotBlank()) { "Expected a valid native library path!" }
+                val clCacheDir = File(context.cacheDir, "cl-cache").apply { mkdirs() }.absolutePath
 
                 try {
                     Log.i(TAG, "Instantiating InferenceEngineImpl...")
-                    InferenceEngineImpl(nativeLibDir).also { instance = it }
+                    InferenceEngineImpl(nativeLibDir, clCacheDir).also { instance = it }
                 } catch (e: UnsatisfiedLinkError) {
                     Log.e(TAG, "Failed to load native library from $nativeLibDir", e)
                     throw e
@@ -122,6 +125,11 @@ internal class InferenceEngineImpl private constructor(
                 }
                 _state.value = InferenceEngine.State.Initializing
                 Log.i(TAG, "Loading native library...")
+                try {
+                    Os.setenv("GGML_OPENCL_KERNEL_CACHE_DIR", clCacheDir, true)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Could not set GGML_OPENCL_KERNEL_CACHE_DIR", e)
+                }
                 System.loadLibrary("ai-chat")
                 init(nativeLibDir)
                 _state.value = InferenceEngine.State.Initialized
