@@ -20,6 +20,11 @@ class AssistantToolExecutor(
     private val noteStorage = NoteStorage(context)
     private var isFlashlightOn = false
 
+    @Volatile
+    private var cachedApps: List<LaunchableApp> = emptyList()
+    @Volatile
+    private var cachedAppsAtMs: Long = 0L
+
     fun execute(action: AssistantAction): String? {
 
         return when (action) {
@@ -71,33 +76,82 @@ class AssistantToolExecutor(
     // ── Open App ────────────────────────────────────────────────
 
     private fun executeOpenApp(action: AssistantAction.OpenApp): String {
+        val query = action.packageName
+        var apps = getLaunchableApps(forceRefresh = false)
+        var resolved = AppLaunchResolver.resolve(query, apps)
 
-        return if (openApp(action.packageName)) {
-            "Opening app..."
-        } else {
-            "I couldn't find that app on your device."
+        // Refresh cache once on miss in case the user just installed an app
+        if (resolved is AppResolveResult.NotFound) {
+            apps = getLaunchableApps(forceRefresh = true)
+            resolved = AppLaunchResolver.resolve(query, apps)
+        }
+
+        return when (resolved) {
+            is AppResolveResult.Found -> {
+                if (launchComponent(resolved.app)) {
+                    "Opening ${resolved.app.label}..."
+                } else {
+                    "Couldn't launch ${resolved.app.label} on this device."
+                }
+            }
+            is AppResolveResult.Ambiguous -> {
+                val names = resolved.matches.joinToString(", ") { it.label }
+                "Multiple apps match \"$query\": $names. Please be more specific."
+            }
+            is AppResolveResult.NotFound -> {
+                "I couldn't find an app matching \"$query\" on this device."
+            }
         }
     }
 
-    private fun openApp(packageName: String): Boolean {
+    private fun getLaunchableApps(forceRefresh: Boolean): List<LaunchableApp> {
+        val now = System.currentTimeMillis()
+        if (!forceRefresh && cachedApps.isNotEmpty() && now - cachedAppsAtMs < 60_000L) {
+            return cachedApps
+        }
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val pm = context.packageManager
+        val list = pm.queryIntentActivities(launcherIntent, 0)
+            .mapNotNull { info ->
+                val act = info.activityInfo ?: return@mapNotNull null
+                val label = info.loadLabel(pm)?.toString()?.trim().orEmpty()
+                    .ifBlank { act.packageName }
+                LaunchableApp(
+                    label = label,
+                    packageName = act.packageName,
+                    activityName = act.name
+                )
+            }
+        cachedApps = list
+        cachedAppsAtMs = now
+        return list
+    }
 
+    private fun launchComponent(app: LaunchableApp): Boolean {
         return try {
-
-            val intent = context.packageManager
-                .getLaunchIntentForPackage(packageName)
-
-            if (intent != null) {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                context.startActivity(intent)
-                true
+            val intent = Intent(Intent.ACTION_MAIN).apply {
+                addCategory(Intent.CATEGORY_LAUNCHER)
+                component = android.content.ComponentName(app.packageName, app.activityName)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
+            }
+            context.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            // Fallback to package launch intent if explicit component fails on an OEM skin
+            val fallback = context.packageManager.getLaunchIntentForPackage(app.packageName)
+            if (fallback != null) {
+                try {
+                    fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    context.startActivity(fallback)
+                    true
+                } catch (_: Exception) {
+                    showToast("Unable to open ${app.label}")
+                    false
+                }
             } else {
-                showToast("App not found")
+                showToast("Unable to open ${app.label}")
                 false
             }
-
-        } catch (e: Exception) {
-            showToast("Unable to open app")
-            false
         }
     }
 

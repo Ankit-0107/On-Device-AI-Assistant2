@@ -6,7 +6,7 @@ class AssistantCommandParser {
 
         val command = message.trim().lowercase()
 
-        return parseOpenApp(command)
+        return parseOpenSettings(command)
             ?: parseSetAlarm(command, message)
             ?: parseSetTimer(command, message)
             ?: parseCreateNote(command, message)
@@ -20,10 +20,10 @@ class AssistantCommandParser {
             ?: parseSearchWeb(command, message)
             ?: parseFlashlight(command)
             ?: parseTakePhoto(command)
-            ?: parseOpenSettings(command)
             ?: parseBrightness(command)
             ?: parseWifi(command)
             ?: parseBluetooth(command)
+            ?: parseOpenApp(command)
     }
 
     // ── Open App ────────────────────────────────────────────────
@@ -70,16 +70,19 @@ class AssistantCommandParser {
     private fun parseOpenApp(command: String): AssistantAction? {
 
         val match = openAppRegex.find(command) ?: return null
-        val appName = match.groupValues[1].trim()
+        val appName = match.groupValues[1]
+            .removePrefix("the ")
+            .removeSuffix(" app")
+            .trim()
 
-        // Try exact match first, then partial match
-        val packageName = appPackageMap[appName]
-            ?: appPackageMap.entries.firstOrNull { (key, _) ->
-                appName.contains(key) || key.contains(appName)
-            }?.value
-            ?: return null
+        if (appName.isBlank()) return null
 
-        return AssistantAction.OpenApp(packageName)
+        // Avoid intercepting multi-step commands, document queries, or non-app requests
+        val blocked = listOf(" and ", " then ", ".pdf", " pdf", " document", "my notes", "my file", "settings")
+        if (blocked.any { appName.contains(it) }) return null
+
+        // Pass raw app query directly so AppLaunchResolver matches installed OEM labels and aliases
+        return AssistantAction.OpenApp(appName)
     }
 
     // ── Set Alarm ───────────────────────────────────────────────
