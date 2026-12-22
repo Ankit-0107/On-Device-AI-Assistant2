@@ -20,11 +20,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.SettingsVoice
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material3.*
@@ -33,6 +35,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -62,6 +67,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var speechRecognizerManager: SpeechRecognizerManager
 
     private var onModelStatusChanged: ((String, Boolean) -> Unit)? = null
+    private var preferGpuOffload: Boolean = false
     
     private val modelPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -108,6 +114,9 @@ class MainActivity : ComponentActivity() {
                         },
                         onRunW2Probe = { onResult ->
                             runW2Probe(onResult)
+                        },
+                        onToggleGpuOffload = { enabled ->
+                            preferGpuOffload = enabled
                         },
                         commandParser = AssistantCommandParser(),
                         toolExecutor = AssistantToolExecutor(applicationContext),
@@ -159,17 +168,19 @@ class MainActivity : ComponentActivity() {
             try {
                 val modelFile = copyModelToInternalStorage(applicationContext, uri)
                 onModelStatusChanged?.invoke("Loading model (initializing engine)...", false)
-                // Cleanly unload any previously loaded model instead of crashing on ModelReady
                 if (engine.state.value !is InferenceEngine.State.Initialized) {
                     engine.cleanUp()
                 }
+                val reqGpuLayers = if (preferGpuOffload) 99 else 0
                 engine.loadModel(
                     pathToModel = modelFile.absolutePath,
                     contextSize = InferenceEngine.DEFAULT_CONTEXT_SIZE,
-                    nGpuLayers = 0,
+                    nGpuLayers = reqGpuLayers,
                     useQuantizedKv = false
                 )
-                onModelStatusChanged?.invoke("Model Ready (ctx=${InferenceEngine.DEFAULT_CONTEXT_SIZE})", true)
+                val info = engine.activeBackendInfo()
+                onModelStatusChanged?.invoke("Model Ready (ctx=${InferenceEngine.DEFAULT_CONTEXT_SIZE}, ${if (preferGpuOffload) "GPU" else "CPU"})", true)
+                android.util.Log.i("MainActivity", "Loaded backend: $info")
             } catch (e: Exception) {
                 e.printStackTrace()
                 android.util.Log.e("MainActivity", "Error loading model", e)
@@ -271,6 +282,7 @@ fun AssistantScreen(
     onStatusCallbackReady: ((String, Boolean) -> Unit) -> Unit,
     onRunBenchmark: ((String) -> Unit) -> Unit,
     onRunW2Probe: ((String) -> Unit) -> Unit,
+    onToggleGpuOffload: (Boolean) -> Unit,
     commandParser: AssistantCommandParser,
     toolExecutor: AssistantToolExecutor,
     speechRecognizerManager: SpeechRecognizerManager,
@@ -285,6 +297,7 @@ fun AssistantScreen(
     var audioLevel by remember { mutableFloatStateOf(0f) }
 
     var ttsEnabled by remember { mutableStateOf(ttsManager.isEnabled) }
+    var gpuOffloadEnabled by remember { mutableStateOf(false) }
     var showMenu by remember { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
@@ -417,6 +430,26 @@ fun AssistantScreen(
                                 },
                                 leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null) },
                                 enabled = modelLoaded && !isGenerating
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        if (gpuOffloadEnabled) "OpenCL GPU Offload: ON (reload)"
+                                        else "OpenCL GPU Offload: OFF (CPU)"
+                                    )
+                                },
+                                onClick = {
+                                    gpuOffloadEnabled = !gpuOffloadEnabled
+                                    onToggleGpuOffload(gpuOffloadEnabled)
+                                    showMenu = false
+                                    conversation.add(
+                                        ChatMessage(
+                                            "OpenCL GPU offload set to ${if (gpuOffloadEnabled) "ON (99 layers)" else "OFF (CPU KleidiAI)"}. Re-select a GGUF model to apply.",
+                                            false
+                                        )
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Default.Speed, contentDescription = null) }
                             )
                         }
                     }
@@ -604,10 +637,12 @@ fun sendMessage(
 @Composable
 fun ChatBubble(message: ChatMessage) {
     val isUser = message.isUser
-    
-    Row(
+    val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
+
+    Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start
+        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
     ) {
         Surface(
             modifier = Modifier.widthIn(max = 280.dp),
@@ -620,15 +655,33 @@ fun ChatBubble(message: ChatMessage) {
             color = if (isUser) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
             tonalElevation = if (isUser) 0.dp else 1.dp
         ) {
-            Text(
-                text = message.text,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    lineHeight = 22.sp
-                ),
-                color = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                textAlign = if (isUser) TextAlign.End else TextAlign.Start
-            )
+            SelectionContainer {
+                Text(
+                    text = message.text,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        lineHeight = 22.sp
+                    ),
+                    color = if (isUser) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    textAlign = if (isUser) TextAlign.End else TextAlign.Start
+                )
+            }
+        }
+        if (!isUser && message.text.isNotBlank()) {
+            IconButton(
+                onClick = {
+                    clipboard.setText(AnnotatedString(message.text))
+                    android.widget.Toast.makeText(context, "Copied", android.widget.Toast.LENGTH_SHORT).show()
+                },
+                modifier = Modifier.size(32.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ContentCopy,
+                    contentDescription = "Copy message",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                    modifier = Modifier.size(16.dp)
+                )
+            }
         }
     }
 }

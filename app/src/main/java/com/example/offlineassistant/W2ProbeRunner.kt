@@ -97,6 +97,7 @@ object W2ProbeRunner {
         val gbnf = context.assets.open("tool_call.gbnf").bufferedReader().use { it.readText() }
         var validJson = 0
         var validEnvelope = 0
+        var measuredTurns = 0
         var totalTtftMs = 0.0
         var totalDecodeMs = 0.0
         var totalChunks = 0
@@ -124,6 +125,7 @@ object W2ProbeRunner {
             }
             val tEnd = System.nanoTime()
             if (tFirst > 0L) {
+                measuredTurns++
                 totalTtftMs += (tFirst - tStart) / 1_000_000.0
                 totalDecodeMs += (tEnd - tFirst) / 1_000_000.0
                 totalChunks += chunks
@@ -144,12 +146,14 @@ object W2ProbeRunner {
             }
             emit("W2.1[${idx + 1}/${testPrompts.size}] ok=$parsedOk | ${text.replace('\n', ' ').take(120)}")
         }
-        val avgTtft = totalTtftMs / testPrompts.size
+        val avgTtft = if (measuredTurns > 0) totalTtftMs / measuredTurns else 0.0
         val decodeTps = if (totalDecodeMs > 0.0) totalChunks / (totalDecodeMs / 1000.0) else 0.0
-        emit("W2.1 SUMMARY: json=$validJson/${testPrompts.size}, envelope=$validEnvelope/${testPrompts.size}, avg_ttft=${"%.0f".format(avgTtft)} ms, decode_approx=${"%.1f".format(decodeTps)} tok/s")
+        emit("W2.1 SUMMARY: json=$validJson/${testPrompts.size}, envelope=$validEnvelope/${testPrompts.size}, avg_ttft=${"%.0f".format(avgTtft)} ms (n=$measuredTurns), decode_approx=${"%.1f".format(decodeTps)} tok/s")
 
         // ── W2.4: EmbeddingGemma-300M MRL-256 check ────────────────────────
-        val embedFile = File(context.getExternalFilesDir(null), "embeddinggemma-300M-Q8_0.gguf")
+        val embedFile = File(context.filesDir, "embeddinggemma-300M-Q8_0.gguf")
+            .takeIf { it.exists() && it.canRead() }
+            ?: File(context.getExternalFilesDir(null), "embeddinggemma-300M-Q8_0.gguf")
         if (embedFile.exists()) {
             val embedder = EmbeddingEngine()
             try {
