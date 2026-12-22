@@ -59,6 +59,12 @@ class AssistantToolExecutor(
             is AssistantAction.ToggleWifi -> executeToggleWifi(action)
 
             is AssistantAction.ToggleBluetooth -> executeToggleBluetooth(action)
+
+            is AssistantAction.SearchDocuments ->
+                "Document search (\"${action.query}\", topK=${action.topK}) will activate once local RAG indexing is added in Phase 3."
+
+            is AssistantAction.SearchNotes ->
+                "Note search (\"${action.query}\", topK=${action.topK}) will activate once Room/FTS5 search is added in Phase 3."
         }
     }
 

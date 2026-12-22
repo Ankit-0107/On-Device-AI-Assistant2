@@ -28,7 +28,18 @@ sealed class AssistantAction {
     ) : AssistantAction()
 
     data class CreateReminder(
-        val text: String
+        val text: String,
+        val dueIso: String? = null
+    ) : AssistantAction()
+
+    data class SearchDocuments(
+        val query: String,
+        val topK: Int = 5
+    ) : AssistantAction()
+
+    data class SearchNotes(
+        val query: String,
+        val topK: Int = 5
     ) : AssistantAction()
 
     data class MakeCall(
