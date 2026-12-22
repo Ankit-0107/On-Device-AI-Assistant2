@@ -197,7 +197,9 @@ static common_sampler *new_sampler(
 }
 
 static bool configure_turn_sampler(EngineSession &s, const std::string &grammar_str) {
-    if (s.sampler != nullptr && s.active_grammar == grammar_str) {
+    // Always rebuild grammar samplers per turn: common_sampler_reset() in llama_cpp only resets
+    // `chain` and leaves `grmr` stuck in its terminal state from the previous turn.
+    if (grammar_str.empty() && s.sampler != nullptr && s.active_grammar.empty()) {
         common_sampler_reset(s.sampler);
         return true;
     }
