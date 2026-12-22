@@ -34,11 +34,14 @@ if(DEFINED ANDROID_ABI)
     endif()
 endif()
 
+# Active full llama.cpp source tree lives at workspace root (../../../../../llama_cpp).
+# Note: OfflineAssistant/llama.cpp/ is only an empty legacy stub directory.
 set(LLAMA_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../llama_cpp")
 add_subdirectory(${LLAMA_SRC} build-llama)
 
 add_library(${CMAKE_PROJECT_NAME} SHARED
-        ai_chat.cpp)
+        ai_chat.cpp
+        embedding_jni.cpp)
 
 target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE
         GGML_SYSTEM_ARCH=${GGML_SYSTEM_ARCH}
